@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Control de patentes_v1.0</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--txt:#14181f;--mut:#5d6675;--bd:#d9dde4;--ok:#16a34a;--no:#dc2626;--ac:#2563eb}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1116;--card:#181d25;--txt:#eef1f5;--mut:#9aa4b2;--bd:#2a313c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.4 system-ui,-apple-system,sans-serif;padding:14px;max-width:760px;margin-inline:auto}
+h1{font-size:20px;margin:4px 0 12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px;margin-bottom:12px}
+.vw{position:relative}
+video{width:100%;max-height:340px;background:#000;border-radius:10px;display:block;object-fit:cover}
+.guide{position:absolute;left:10%;top:32.5%;width:80%;height:35%;border:3px dashed #fff;border-radius:8px;box-shadow:0 0 0 9999px rgba(0,0,0,.35);pointer-events:none}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
+input,textarea,button{font:inherit;border-radius:10px;border:1px solid var(--bd);padding:10px;background:var(--card);color:var(--txt)}
+input[type=text]{flex:1;min-width:0}
+textarea{width:100%;min-height:80px;margin-top:6px;text-transform:uppercase}
+button{background:var(--ac);color:#fff;border:0;font-weight:600;cursor:pointer}
+button.sec{background:var(--bd);color:var(--txt)}
+button.big{flex:1;font-size:18px;padding:14px;background:#7c3aed}
+#res{border-radius:14px;padding:22px 12px;text-align:center;color:#fff;background:var(--bd);margin-bottom:12px}
+#res .p{font:700 34px/1.1 ui-monospace,Menlo,monospace;letter-spacing:3px}
+#res .m{font:800 30px/1.2 system-ui;margin-top:6px}
+#res.ok{background:var(--ok)}#res.no{background:var(--no)}
+#res.idle{color:var(--mut);font-size:15px}
+#snap{display:none;width:100%;margin-top:10px;border-radius:8px}
+.log div{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--bd);font-size:14px}
+.tag{font-weight:700}.tag.ok{color:var(--ok)}.tag.no{color:var(--no)}
+small{color:var(--mut)}
+</style>
+</head>
+<body>
+<h1>📹 Control de patentes</h1>
+<div id="res" class="idle">Esperando una patente…</div>
+
+<div class="card">
+  <div class="vw"><video id="v" autoplay playsinline muted></video><div class="guide"></div></div>
+  <div class="row">
+    <button id="start">Abrir cámara</button>
+    <button class="sec" id="flip">Girar</button>
+    <label><input type="checkbox" id="auto" checked> Auto</label>
+  </div>
+  <div class="row"><button class="big" id="scan">📸 Escanear patente</button></div>
+  <small id="st">Apunta la patente dentro del recuadro.</small>
+  <img id="snap" alt="Captura">
+</div>
+
+<div class="card">
+  <b>Verificación manual</b>
+  <div class="row">
+    <input type="text" id="man" placeholder="Ej: BCDF12" maxlength="8" style="text-transform:uppercase">
+    <button id="chk">Verificar</button>
+  </div>
+</div>
+
+<div class="card">
+  <b>Patentes de residentes</b> <small>(una por línea)</small>
+  <textarea id="list"></textarea>
+  <div class="row"><button class="sec" id="save">Guardar lista</button></div>
+</div>
+
+<div class="card log"><b>Historial</b><div id="log"></div></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const norm=s=>(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+let residents=[];
+try{const s=localStorage.getItem('res');$('list').value=s!==null?s:'BCDF12\nAB1234';}catch(e){$('list').value='BCDF12\nAB1234';}
+function load(){residents=$('list').value.split('\n').map(norm).filter(Boolean);}
+load();
+$('save').onclick=()=>{load();try{localStorage.setItem('res',$('list').value)}catch(e){}$('st').textContent='Lista guardada ('+residents.length+').'};
+
+let last='',lastT=0;
+function show(plate){
+  const ok=residents.includes(plate);
+  $('res').className=ok?'ok':'no';
+  $('res').innerHTML='<div class="p">'+plate+'</div><div class="m">'+(ok?'RESIDENTE':'VISITA')+'</div>';
+  const d=document.createElement('div');
+  d.innerHTML='<span>'+new Date().toLocaleTimeString()+' · '+plate+'</span><span class="tag '+(ok?'ok':'no')+'">'+(ok?'Residente':'Visita')+'</span>';
+  $('log').prepend(d);
+  while($('log').children.length>30)$('log').lastChild.remove();
+}
+function handle(text,force){
+  const m=norm(text).match(/[A-Z]{2,4}\d{2,4}/);
+  if(!m||m[0].length<5||m[0].length>7)return false;
+  const p=m[0];
+  if(!force&&p===last&&Date.now()-lastT<6000)return true;
+  last=p;lastT=Date.now();show(p);return true;
+}
+$('chk').onclick=()=>{load();const p=norm($('man').value);if(p){last='';show(p)}};
+
+let stream,facing='environment',det=null,worker=null,busy=false;
+if('TextDetector' in window){try{det=new TextDetector()}catch(e){}}
+
+$('start').onclick=async()=>{
+  try{
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280}},audio:false});
+    $('v').srcObject=stream;
+    $('st').textContent='Cámara lista. Leyendo automáticamente…';
+    getWorker().catch(()=>{});
+  }catch(e){$('st').textContent='No se pudo abrir la cámara: '+e.message;}
+};
+$('flip').onclick=()=>{facing=facing==='environment'?'user':'environment';$('start').click();};
+
+async function getWorker(){
+  if(worker)return worker;
+  worker=await Tesseract.createWorker('eng');
+  await worker.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',tessedit_pageseg_mode:'11'});
+  return worker;
+}
+const cv=document.createElement('canvas');
+function grab(){
+  const v=$('v'),w=v.videoWidth,h=v.videoHeight;
+  const sx=w*.1,sy=h*.325,sw=w*.8,sh=h*.35,k=Math.min(2,1000/sw);
+  cv.width=Math.round(sw*k);cv.height=Math.round(sh*k);
+  const c=cv.getContext('2d',{willReadFrequently:true});
+  c.drawImage(v,sx,sy,sw,sh,0,0,cv.width,cv.height);
+  const im=c.getImageData(0,0,cv.width,cv.height),d=im.data;
+  for(let i=0;i<d.length;i+=4){
+    let g=.299*d[i]+.587*d[i+1]+.114*d[i+2];
+    g=Math.max(0,Math.min(255,(g-128)*1.6+128));
+    d[i]=d[i+1]=d[i+2]=g;
+  }
+  c.putImageData(im,0,0);
+  return cv;
+}
+async function scan(manual){
+  if(busy)return;
+  if(!$('v').videoWidth){if(manual)$('st').textContent='Primero abre la cámara.';return;}
+  busy=true;
+  if(manual)$('st').textContent='Escaneando…';
+  try{
+    load();
+    const c=grab();
+    if(manual){$('snap').src=c.toDataURL('image/jpeg',.7);$('snap').style.display='block';}
+    let lines=[];
+    if(det){try{lines=(await det.detect(c)).map(t=>t.rawValue)}catch(e){}}
+    if(!lines.length){const w=await getWorker();const r=await w.recognize(c);lines=r.data.text.split('\n');}
+    let ok=false;
+    for(const t of lines){if(handle(t,manual))ok=true;}
+    if(ok)$('st').textContent='Patente leída.';
+    else if(manual)$('st').textContent='No se detectó patente. Acércate y centra el recuadro.';
+  }catch(e){$('st').textContent='Error: '+e.message;}
+  busy=false;
+}
+$('scan').onclick=()=>scan(true);
+setInterval(()=>{if($('auto').checked&&stream)scan(false);},1500);
+</script>
+</body>
+</html>
